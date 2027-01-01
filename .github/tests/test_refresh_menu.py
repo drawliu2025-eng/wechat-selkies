@@ -1,6 +1,7 @@
 """Exercise the container's menu generator with a temporary filesystem and a fake Openbox."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -68,19 +69,74 @@ class RefreshMenuTests(unittest.TestCase):
         self.assertEqual(items[1][0][0].text, "tool --x=a=b & <out>")
         self.assertEqual(items[2].get("label"), "WeChat")
 
+    def test_backslashes_echo_flags_and_utf8_preserved(self):
+        (self.desktop / "1-flags.desktop").write_text("Name=-n\nExec=-e\nIcon=-E\n")
+        (self.desktop / "2-backslash.desktop").write_text(
+            'Name=Foo\\nBar\\\nExec=wine C:\\Program Files\\app.exe %U \\\nIcon=/icons/a\\b"c&d.png\n'
+        )
+        (self.desktop / "3-utf8.desktop").write_text("Name=微信 测试\nExec=/usr/bin/app --tag=中文 %f\n", encoding="utf-8")
+        items = self.refresh()
+        self.assertEqual(items[0].attrib, {"label": "微信 测试", "icon": "/usr/share/pixmaps/xterm-color_48x48.xpm"})
+        self.assertEqual(items[0][0][0].text, "/usr/bin/app --tag=中文")
+        self.assertEqual(items[1].attrib, {"label": "Foo\\nBar\\", "icon": '/icons/a\\b"c&d.png'})
+        self.assertEqual(items[1][0][0].text, "wine C:\\Program Files\\app.exe \\")
+        self.assertEqual(items[2].attrib, {"label": "-n", "icon": "-E"})
+        self.assertEqual(items[2][0][0].text, "-e")
+
     def test_failed_generation_keeps_the_previous_menu(self):
         entry = self.desktop / "a.desktop"
         entry.write_text("Name=Original\nExec=run\n")
         self.refresh()
         before = self.menu.read_bytes()
         entry.write_text("Name=New\nExec=run\n")
+
         for command in ("cp", "cmp"):
             with self.subTest(command=command):
+                self.menu.write_bytes(before)
+                self.events.write_text("--reconfigure\n")
                 fake = self.home / command
                 fake.write_text("#!/bin/sh\nexit 23\n")
                 fake.chmod(0o755)
+                try:
+                    result = self.run_script()
+                finally:
+                    fake.unlink()
+                self.assertEqual(result.returncode, 23)
+                self.assertEqual(self.menu.read_bytes(), before)
+                self.assertEqual(self.events.read_text(), "--reconfigure\n")
+
+        with self.subTest(failure="missing_template"):
+            template_copy = self.home / "template.xml"
+            saved_template = template_copy.read_bytes()
+            template_copy.unlink()
+            try:
                 result = self.run_script()
-                fake.unlink()
+            finally:
+                template_copy.write_bytes(saved_template)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.menu.read_bytes(), before)
+            self.assertEqual(self.events.read_text(), "--reconfigure\n")
+
+        with self.subTest(failure="unwritable_temp"):
+            temp_path = self.home / "temporary.xml"
+            if temp_path.exists():
+                temp_path.unlink()
+            temp_path.mkdir()
+            try:
+                result = self.run_script()
+            finally:
+                temp_path.rmdir()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.menu.read_bytes(), before)
+            self.assertEqual(self.events.read_text(), "--reconfigure\n")
+
+        if os.geteuid() != 0:
+            with self.subTest(failure="unreadable_desktop"):
+                entry.chmod(0o000)
+                try:
+                    result = self.run_script()
+                finally:
+                    entry.chmod(0o644)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.menu.read_bytes(), before)
                 self.assertEqual(self.events.read_text(), "--reconfigure\n")
@@ -99,3 +155,35 @@ class RefreshMenuTests(unittest.TestCase):
             path.unlink()
         self.assertEqual(self.refresh()[0].get("icon"), "app")
         self.assertEqual(len(self.events.read_text().splitlines()), 4)
+
+    def test_no_external_grep_sed_or_find_subprocesses_invoked(self):
+        for command in ("grep", "sed", "find", "ls"):
+            trap = self.home / command
+            trap.write_text("#!/bin/sh\necho unexpected subprocess: " + command + " >&2\nexit 99\n")
+            trap.chmod(0o755)
+        icon_path = self.home / "config/proot-apps/p/usr/share/icons/hicolor/256x256/apps/demo.png"
+        icon_path.parent.mkdir(parents=True)
+        icon_path.touch()
+        (self.desktop / "demo.desktop").write_text('Name=Demo & "App"\nExec=demo %F %u\nIcon=demo\n')
+        items = self.refresh()
+        self.assertEqual(items[0].attrib, {"label": 'Demo & "App"', "icon": "./" + str(icon_path.relative_to(self.home))})
+        self.assertEqual(items[0][0][0].text, "demo")
+
+    def test_missing_desktop_dir_and_broken_symlink_icon_handled(self):
+        shutil.rmtree(self.desktop)
+        self.refresh()
+        self.assertEqual(self.menu.read_bytes(), self.template.read_bytes())
+
+        self.desktop.mkdir()
+        (self.desktop / "dir.desktop").mkdir()
+        dangling = self.home / "config/proot-apps/p/usr/share/icons/hicolor/256x256/apps/dangling.png"
+        dangling.parent.mkdir(parents=True)
+        dangling.symlink_to("/nonexistent/icon.png")
+        (self.desktop / "app.desktop").write_text("Name=LinkApp\nExec=run\nIcon=dangling\n")
+        items = self.refresh()
+        self.assertEqual(items[0].attrib, {"label": "LinkApp", "icon": "./" + str(dangling.relative_to(self.home))})
+        self.assertEqual(items[1].get("label"), "WeChat")
+
+
+if __name__ == "__main__":
+    unittest.main()
