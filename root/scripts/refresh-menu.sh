@@ -9,11 +9,16 @@ shopt -u patsub_replacement 2>/dev/null || true
 
 MENU_DEFAULT="/defaults/menu.xml"
 MENU_TARGET="/config/.config/openbox/menu.xml"
-MENU_TMP="/tmp/menu.xml"
 ROOT_MENU_MARKER='<menu id="root-menu" label="MENU">'
 DQ='"'
+TAB=$'\t'
+CR=$'\r'
 
 mkdir -p /config/.config/openbox
+if [ ! -f "$MENU_DEFAULT" ] || [ ! -r "$MENU_DEFAULT" ]; then
+    printf 'refresh-menu: unreadable template: %s\n' "$MENU_DEFAULT" >&2
+    exit 1
+fi
 
 # The shell has already expanded each pattern in icon priority order.
 resolve_icon() {
@@ -42,6 +47,8 @@ escape_xml() {
     case "$REPLY" in *'>'*) REPLY="${REPLY//>/&gt;}" ;; esac
     if [ "${2:-}" = "attr" ]; then
         case "$REPLY" in *"$DQ"*) REPLY="${REPLY//"$DQ"/&quot;}" ;; esac
+        case "$REPLY" in *"$TAB"*) REPLY="${REPLY//"$TAB"/&#9;}" ;; esac
+        case "$REPLY" in *"$CR"*) REPLY="${REPLY//"$CR"/&#13;}" ;; esac
     fi
 }
 
@@ -83,31 +90,44 @@ for desktop_file in "$HOME/Desktop/"*.desktop; do
 done
 
 write_menu() {
-    local line=""
+    local line="" found_marker=0
     while IFS= read -r line; do
         printf '%s\n' "$line"
-        if [[ "$line" == *"$ROOT_MENU_MARKER"* && -n "$items" ]]; then
-            printf '%s' "$items"
+        if [[ "$line" == *"$ROOT_MENU_MARKER"* ]]; then
+            found_marker=1
+            if [ -n "$items" ]; then
+                printf '%s' "$items"
+            fi
         fi
     done
     if [ -n "$line" ]; then
         printf '%s' "$line"
-        if [[ "$line" == *"$ROOT_MENU_MARKER"* && -n "$items" ]]; then
-            printf '\n%s' "$items"
+        if [[ "$line" == *"$ROOT_MENU_MARKER"* ]]; then
+            found_marker=1
+            if [ -n "$items" ]; then
+                printf '\n%s' "$items"
+            fi
         fi
     fi
+    [ "$found_marker" -eq 1 ]
 }
 
-write_menu < "$MENU_DEFAULT" > "$MENU_TMP"
+MENU_STAGE="$(mktemp "$MENU_TARGET.tmp.XXXXXX")"
+trap 'rm -f -- "${MENU_STAGE:-}"' EXIT
+trap 'exit 1' HUP INT TERM XFSZ
+
+write_menu < "$MENU_DEFAULT" > "$MENU_STAGE"
+[ -s "$MENU_STAGE" ]
 
 if [ -f "$MENU_TARGET" ]; then
     cmp_rc=0
-    cmp -s "$MENU_TMP" "$MENU_TARGET" || cmp_rc=$?
+    cmp -s "$MENU_STAGE" "$MENU_TARGET" || cmp_rc=$?
     if [ "$cmp_rc" -eq 0 ]; then
         exit 0
     elif [ "$cmp_rc" -ne 1 ]; then
         exit "$cmp_rc"
     fi
 fi
-cp "$MENU_TMP" "$MENU_TARGET"
+mv -f -- "$MENU_STAGE" "$MENU_TARGET"
+MENU_STAGE=""
 openbox --reconfigure 2>/dev/null || true

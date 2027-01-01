@@ -29,7 +29,6 @@ class RefreshMenuTests(unittest.TestCase):
         # Redirect container paths without inserting temporary directory names into shell code.
         for source, target in (
             ("/defaults/menu.xml", "./template.xml"),
-            ("/tmp/menu.xml", "./temporary.xml"),
             ("/config/", "./config/"),
             (" /usr/share/icons/", " ./icons/"),
         ):
@@ -90,7 +89,7 @@ class RefreshMenuTests(unittest.TestCase):
         before = self.menu.read_bytes()
         entry.write_text("Name=New\nExec=run\n")
 
-        for command in ("cp", "cmp"):
+        for command in ("mv", "cmp"):
             with self.subTest(command=command):
                 self.menu.write_bytes(before)
                 self.events.write_text("--reconfigure\n")
@@ -104,6 +103,7 @@ class RefreshMenuTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 23)
                 self.assertEqual(self.menu.read_bytes(), before)
                 self.assertEqual(self.events.read_text(), "--reconfigure\n")
+                self.assertEqual(list(self.menu.parent.glob("menu.xml.tmp.*")), [])
 
         with self.subTest(failure="missing_template"):
             template_copy = self.home / "template.xml"
@@ -117,18 +117,38 @@ class RefreshMenuTests(unittest.TestCase):
             self.assertEqual(self.menu.read_bytes(), before)
             self.assertEqual(self.events.read_text(), "--reconfigure\n")
 
-        with self.subTest(failure="unwritable_temp"):
-            temp_path = self.home / "temporary.xml"
-            if temp_path.exists():
-                temp_path.unlink()
-            temp_path.mkdir()
+        with self.subTest(failure="directory_template"):
+            template_copy = self.home / "template.xml"
+            saved_template = template_copy.read_bytes()
+            template_copy.unlink()
+            template_copy.mkdir()
             try:
                 result = self.run_script()
             finally:
-                temp_path.rmdir()
+                template_copy.rmdir()
+                template_copy.write_bytes(saved_template)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(self.menu.read_bytes(), before)
             self.assertEqual(self.events.read_text(), "--reconfigure\n")
+
+        with self.subTest(failure="truncated_stage_write"):
+            # Writing a payload exceeding a small RLIMIT_FSIZE must fail before replacing menu.xml.
+            import resource
+            entry.write_text("Name=" + ("X" * 4096) + "\nExec=run\n")
+            env = dict(os.environ, HOME=str(self.home), PATH=str(self.home) + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(
+                ["bash", "-c", self.script],
+                cwd=self.home,
+                env=env,
+                capture_output=True,
+                timeout=15,
+                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024)),
+            )
+            entry.write_text("Name=New\nExec=run\n")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.menu.read_bytes(), before)
+            self.assertEqual(self.events.read_text(), "--reconfigure\n")
+            self.assertEqual(list(self.menu.parent.glob("menu.xml.tmp.*")), [])
 
         if os.geteuid() != 0:
             with self.subTest(failure="unreadable_desktop"):
