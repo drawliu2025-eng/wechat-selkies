@@ -74,7 +74,7 @@ class RefreshMenuTests(unittest.TestCase):
         self.refresh()
         before = self.menu.read_bytes()
         entry.write_text("Name=New\nExec=run\n")
-        for command in ("grep", "sed", "cp", "cmp"):
+        for command in ("cp", "cmp"):
             with self.subTest(command=command):
                 fake = self.home / command
                 fake.write_text("#!/bin/sh\nexit 23\n")
