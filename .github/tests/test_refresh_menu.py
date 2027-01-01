@@ -161,6 +161,31 @@ class RefreshMenuTests(unittest.TestCase):
                 self.assertEqual(self.menu.read_bytes(), before)
                 self.assertEqual(self.events.read_text(), "--reconfigure\n")
 
+        with self.subTest(failure="directory_target"):
+            self.menu.unlink()
+            self.menu.mkdir()
+            self.events.unlink()
+            try:
+                for _ in range(2):
+                    result = self.run_script()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertTrue(self.menu.is_dir())
+                    self.assertEqual(list(self.menu.glob("menu.xml.tmp.*")), [])
+                    self.assertEqual(list(self.menu.parent.glob("menu.xml.tmp.*")), [])
+                    self.assertFalse(self.events.exists())
+            finally:
+                self.menu.rmdir()
+                self.menu.write_bytes(before)
+
+        with self.subTest(feature="tab_and_cr_attribute_escaping"):
+            (self.desktop / "tabcr.desktop").write_text(
+                "Name=Line\tTab\rCarriage\nExec=run\nIcon=/opt/a\tb\rc.png\n"
+            )
+            items = self.refresh()
+            self.assertEqual(items[0].get("label"), "Line\tTab\rCarriage")
+            self.assertEqual(items[0].get("icon"), "/opt/a\tb\rc.png")
+            (self.desktop / "tabcr.desktop").unlink()
+
     def test_icon_priority_and_unresolved_names(self):
         (self.desktop / "a.desktop").write_text("Name=App\nExec=run\nIcon=app\nIcon=ignored\n")
         icons = []

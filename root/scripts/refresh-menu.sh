@@ -19,6 +19,10 @@ if [ ! -f "$MENU_DEFAULT" ] || [ ! -r "$MENU_DEFAULT" ]; then
     printf 'refresh-menu: unreadable template: %s\n' "$MENU_DEFAULT" >&2
     exit 1
 fi
+if [ -d "$MENU_TARGET" ]; then
+    printf 'refresh-menu: target path is a directory: %s\n' "$MENU_TARGET" >&2
+    exit 1
+fi
 
 # The shell has already expanded each pattern in icon priority order.
 resolve_icon() {
