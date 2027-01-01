@@ -52,13 +52,15 @@ for desktop_file in "$HOME/Desktop/"*.desktop; do
     # Read all three keys in one pass without spawning grep or process substitution.
     # The first occurrence wins, even when empty.
     unset name exec_cmd icon
-    while IFS= read -r line || [ -n "${line:-}" ]; do
+    exec 3< "$desktop_file"
+    while IFS= read -r line <&3 || [ -n "${line:-}" ]; do
         case "$line" in
             Name=*) name=${name-${line#*=}} ;;
             Exec=*) exec_cmd=${exec_cmd-${line#*=}} ;;
             Icon=*) icon=${icon-${line#*=}} ;;
         esac
-    done < "$desktop_file"
+    done
+    exec 3<&-
     [ -n "${name:-}" ] && [ -n "${exec_cmd:-}" ] || continue
 
     icon="${icon:-}"
